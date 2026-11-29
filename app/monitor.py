@@ -42,10 +42,12 @@ def main() -> None:
             except Exception as exc:
                 print(f"Failed to send exhibition change notification: {exc}")
 
-        # 4. 신규 차량 필터링
+        # 4. 신규 차량 필터링 (일렉트릭 모델만 대상)
         filtered = []
         new_ids: List[str] = []
         for item in new_items:
+            if not BrowserMonitor.is_electric_vehicle(item):
+                continue
             vehicle_id = str(item.get("id") or item.get("name") or item.get("link") or "").strip()
             if not vehicle_id or vehicle_id in seen_ids:
                 continue

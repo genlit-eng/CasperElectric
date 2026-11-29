@@ -328,6 +328,36 @@ class BrowserMonitor:
                     return found
         return []
 
+    @staticmethod
+    def is_electric_vehicle(car: Dict[str, Any]) -> bool:
+        """연식(2026, 2027, 2028 등)과 무관하게 캐스퍼 일렉트릭 모델인지 판별합니다."""
+        engine_code = str(car.get("carEngineCode") or car.get("engine_code") or "").strip().upper()
+        if engine_code == "V":
+            return True
+
+        engine_name = str(car.get("carEngineName") or car.get("engine_name") or "").strip().lower()
+        if "전기" in engine_name or "electric" in engine_name:
+            return True
+
+        text_fields = (
+            car.get("name"),
+            car.get("carName"),
+            car.get("modelName"),
+            car.get("saleModelName"),
+            car.get("splitSaleModelName2"),
+        )
+        combined = " ".join(str(v or "") for v in text_fields).lower()
+        return "일렉트릭" in combined or "electric" in combined
+
+    @classmethod
+    def filter_electric_vehicles(cls, vehicles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """수집된 차량 목록에서 캐스퍼 일렉트릭 모델만 남기고 가솔린 등 비일렉트릭 모델을 제외합니다."""
+        filtered = [car for car in vehicles if cls.is_electric_vehicle(car)]
+        excluded_count = len(vehicles) - len(filtered)
+        if excluded_count > 0:
+            print(f"비일렉트릭(가솔린 등) 차량 {excluded_count}대 제외 -> 일렉트릭 {len(filtered)}대 유지")
+        return filtered
+
     def _normalize_api_item(self, item: Dict[str, Any]) -> Dict[str, Any]:
         vehicle_id = (
             str(item.get("carProductionNumber") or "").strip()
@@ -338,12 +368,12 @@ class BrowserMonitor:
         if not vehicle_id:
             vehicle_id = hashlib.sha256(json.dumps(item, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
-        car_name = str(item.get("carName") or "캐스퍼 일렉트릭").strip()
+        car_name = str(item.get("carName") or "").strip()
         model_name = str(item.get("splitSaleModelName2") or item.get("modelName") or item.get("saleModelName") or "").strip()
-        if model_name and model_name not in car_name:
+        if car_name and model_name and model_name not in car_name:
             full_name = f"{car_name} {model_name}"
         else:
-            full_name = car_name
+            full_name = car_name or model_name or "캐스퍼"
 
         trim = str(item.get("carTrimName") or item.get("trimName") or item.get("trim") or "미상").strip()
 
@@ -412,6 +442,8 @@ class BrowserMonitor:
             "car_prod_no": car_prod_no,
             "criterion_ym": criterion_ym,
             "exhb_no": exhb_no,
+            "engine_code": str(item.get("carEngineCode") or "").strip(),
+            "engine_name": str(item.get("carEngineName") or "").strip(),
         }
 
     async def _find_selects(self, page) -> List[Tuple[Any, List[str]]]:
@@ -519,7 +551,7 @@ class BrowserMonitor:
 
         for item in self._all_captured_api_items:
             results.append(self._normalize_api_item(item))
-        return results
+        return self.filter_electric_vehicles(results)
 
     async def _scan_region_custom_ui(self, page) -> List[Dict[str, Any]]:
         target_sido_raw = os.getenv("TEST_SIDO", "").strip()
@@ -682,7 +714,7 @@ class BrowserMonitor:
                         "link": link,
                     })
 
-        return results
+        return self.filter_electric_vehicles(results)
 
     async def run(self) -> List[Dict[str, Any]]:
         if async_playwright is None:
