@@ -148,7 +148,7 @@ class TelegramNotifier:
             msg = (
                 f"⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐⭐\n"
                 f"🟡 <b>[조건 충족] 관심 차량 (추가옵션 포함)</b> 🟡\n"
-                f"━━━━━━━━━━━━━━━━━━━━━\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
                 f"<blockquote>✨ <b>필수 조건을 모두 만족하며, 추가 옵션이 있습니다.</b>\n\n"
                 f"🚗 <b>차량:</b> {name}\n"
                 f"🏷️ <b>트림:</b> <b>{trim}</b>\n"
@@ -157,7 +157,7 @@ class TelegramNotifier:
                 f"🏢 <b>출고센터:</b> {delivery_center}\n"
                 f"✨ <b>선택옵션:</b> {options_text}\n"
                 f"</blockquote>\n"
-                f"━━━━━━━━━━━━━━━━━━━━━\n"
+                f"━━━━━━━━━━━━━━━━━━\n"                
                 f"{links_block}"
             )
         else:
@@ -173,7 +173,7 @@ class TelegramNotifier:
 
             msg = (
                 f"📋 <b>[신규 등록] 캐스퍼 신규 차량</b>\n"
-                f"━━━━━━━━━━━━━━━━━━━━━\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
                 f"<blockquote>🚗 <b>차량:</b> {name}\n"
                 f"🏷️ <b>트림:</b> <b>{trim}</b>\n"
                 f"🎨 <b>색상:</b> {color}\n"
@@ -181,7 +181,7 @@ class TelegramNotifier:
                 f"🏢 <b>출고센터:</b> {delivery_center}\n"
                 f"✨ <b>선택옵션:</b> {options_text}\n"
                 f"</blockquote>\n"
-                f"━━━━━━━━━━━━━━━━━━━━━\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
                 f"{links_block}"
             )
 
