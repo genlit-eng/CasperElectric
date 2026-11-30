@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from pathlib import Path
@@ -12,9 +13,31 @@ from app.state_store import StateStore
 from app.telegram import TelegramNotifier
 
 
+def _load_saved_exhibition_no(state_file: str) -> str:
+    """state.json에 저장된 기획전 번호를 읽어 반환. 없으면 빈 문자열."""
+    try:
+        if os.path.exists(state_file):
+            with open(state_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return str(data.get("exhibition_no", "")).strip()
+    except Exception:
+        pass
+    return ""
+
+
 def main() -> None:
-    exhibition_no = os.getenv("EXHIBITION_NO", "E20260902")
+    env_exhibition_no = os.getenv("EXHIBITION_NO", "").strip()
     state_file = os.getenv("STATE_FILE", "state.json")
+
+    # state.json 저장값 우선, 없으면 환경변수, 그것도 없으면 기본값
+    saved_exhibition_no = _load_saved_exhibition_no(state_file)
+    exhibition_no = saved_exhibition_no or env_exhibition_no or "E20260902"
+    print(
+        f"[Monitor] 시작 기획전: {exhibition_no} "
+        f"(state.json={saved_exhibition_no or '없음'}, "
+        f"환경변수={env_exhibition_no or '없음'})"
+    )
 
     try:
         notifier = TelegramNotifier()

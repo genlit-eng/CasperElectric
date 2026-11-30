@@ -23,6 +23,9 @@ class StateStore:
                 if isinstance(data, dict):
                     saved_exhb = str(data.get("exhibition_no", "")).strip()
                     self.previous_exhibition_no = saved_exhb or None
+                    # 브라우저가 실제로 새 기획전을 발견한 경우에만 변경으로 처리
+                    # (monitor.py가 state.json 번호를 우선 사용하므로,
+                    #  saved_exhb ≠ self.exhibition_no = 브라우저가 다른 번호를 감지한 경우)
                     if self.exhibition_no and saved_exhb and saved_exhb != self.exhibition_no:
                         self.is_exhibition_changed = True
                         print(
