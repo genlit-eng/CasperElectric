@@ -18,7 +18,6 @@ jobs:
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      EXHIBITION_NO: ${{ vars.EXHIBITION_NO || vars.exhibition_no || vars.EXIBITION_NO || vars.exibition_no || secrets.EXHIBITION_NO || 'E20260902' }}
       STATE_FILE: ${{ github.workspace }}/state.json
 
     steps:
@@ -51,6 +50,11 @@ jobs:
 
           if [ ! -f state.json ]; then
             echo "state.json not created; skipping commit."
+            exit 0
+          fi
+
+          if ! python -c "import json, sys; data = json.load(open('state.json', encoding='utf-8')); sys.exit(0 if isinstance(data, dict) and str(data.get('exhibition_no', '')).strip() else 1)"; then
+            echo "state.json has no exhibition number; skipping commit."
             exit 0
           fi
 

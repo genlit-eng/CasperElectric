@@ -7,6 +7,7 @@ import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from app.state_store import load_saved_exhibition_no
 
 try:
     from playwright.async_api import async_playwright
@@ -15,7 +16,6 @@ except ImportError:  # pragma: no cover
 
 
 BASE_URL = "https://casper.hyundai.com/vehicles/car-list/promotion"
-DEFAULT_EXHIBITION_NO = os.getenv("EXHIBITION_NO", "E20260902")
 SIDO_ORDER = [
     "서울",
     "경기",
@@ -42,8 +42,10 @@ SUBSIDY_SIGUN = os.getenv("SUBSIDY_SIGUN", "").strip()
 
 
 class BrowserMonitor:
-    def __init__(self, exhibition_no: str = DEFAULT_EXHIBITION_NO, state_file: str = "state.json") -> None:
-        self.exhibition_no = (exhibition_no or DEFAULT_EXHIBITION_NO).strip()
+    def __init__(self, exhibition_no: str, state_file: str = "state.json") -> None:
+        self.exhibition_no = (exhibition_no or "").strip()
+        if not self.exhibition_no:
+            raise ValueError("기획전 번호가 필요합니다.")
         self.state_file = state_file
         self._all_captured_api_items: List[Dict[str, Any]] = []
         self._network_candidates: List[str] = []
@@ -61,13 +63,11 @@ class BrowserMonitor:
                 data = json.load(handle)
                 if isinstance(data, dict):
                     saved_exhb = str(data.get("exhibition_no", "")).strip()
-                    if self.exhibition_no and saved_exhb and saved_exhb != self.exhibition_no:
+                    if self.exhibition_no and saved_exhb != self.exhibition_no:
                         return set()
                     return {str(item) for item in data.get("seen_ids", [])}
                 if isinstance(data, list):
-                    if self.exhibition_no and self.exhibition_no != "E20260902":
-                        return set()
-                    return {str(item) for item in data}
+                    return set()
         except Exception:
             pass
         return set()
@@ -75,7 +75,7 @@ class BrowserMonitor:
     def save_seen(self, ids: Sequence[str]) -> None:
         path = Path(self.state_file)
         payload = {
-            "exhibition_no": self.exhibition_no or "E20260902",
+            "exhibition_no": self.exhibition_no,
             "last_updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "seen_ids": list(dict.fromkeys(str(item) for item in ids)),
         }
@@ -789,7 +789,11 @@ class BrowserMonitor:
 
 
 async def main() -> None:
-    monitor = BrowserMonitor(exhibition_no=DEFAULT_EXHIBITION_NO, state_file="state.json")
+    exhibition_no = load_saved_exhibition_no("state.json")
+    if not exhibition_no:
+        print("[Monitor] state.json에 기획전 번호가 없어 검색을 종료합니다.")
+        return
+    monitor = BrowserMonitor(exhibition_no=exhibition_no, state_file="state.json")
     try:
         vehicles = await monitor.run()
         if not vehicles:

@@ -15,15 +15,11 @@ GitHub 저장소의 Secrets 또는 Variables에 다음 값을 등록하면 됩�
 
 - `TELEGRAM_BOT_TOKEN`: Telegram Bot 토큰
 - `TELEGRAM_CHAT_ID`: 채널 또는 그룹의 chat id
-- `EXHIBITION_NO`: 기본값 `E20260902`
-
-권장 방식:
-- GitHub Repository Settings > Secrets and variables > Actions > Variables 에 `EXHIBITION_NO` 등록
-- 값 예: `E20260902`
+- `state.json`의 `exhibition_no`: 모니터링에 사용할 기획전 번호
 
 기본 조회 지역은 서울/서울특별시 기준으로 고정하며, 커스텀 팝업 UI가 드롭다운을 직접 노출하지 않을 때에도 현재 페이지의 지역 상태를 우선 존중합니다.
 
-코드는 `?exhbNo={EXHIBITION_NO}` 형태로 URL을 동적으로 만듭니다. 기획전 번호만 변경하면 별도 코드 수정 없이 URL이 바뀝니다.
+모니터는 `state.json`에 기획전 번호가 없으면 검색을 시작하지 않습니다. 기획전 페이지가 비활성일 때에는 기존 홈페이지 기획전 링크 자동 탐색을 수행합니다.
 
 ## 로컬 실행
 
@@ -53,7 +49,7 @@ $env:TEST_SIDO="전북"
 python -m app.monitor
 ```
 
-실행 URL은 `https://casper.hyundai.com/vehicles/car-list/promotion?exhbNo=E20260902`이며, 실행 후 `casper-debug.png`와 `casper-debug.html`이 생성됩니다.
+실행 URL은 `state.json`의 `exhibition_no` 값으로 구성되며, 실행 후 `casper-debug.png`와 `casper-debug.html`이 생성됩니다.
 
 ## GitHub Actions 자동 실행
 
