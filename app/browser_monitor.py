@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover
 
 
 BASE_URL = "https://casper.hyundai.com/vehicles/car-list/promotion"
+SCAN_SCOPE_ID = "electric-2026-2027-all-centers-v1"
 SIDO_ORDER = [
     "서울",
     "경기",
@@ -35,6 +36,7 @@ SIDO_ORDER = [
     "전남",
     "제주",
 ]
+TARGET_MODEL_LABELS = ("2027 캐스퍼 일렉트릭", "2026 캐스퍼 일렉트릭")
 
 # 전기차 구매보조금 신청 지역 설정 (기본값 빈 문자열: 보조금 상한가 및 가격 필터를 해제하여 모든 가격대 차량 수집)
 SUBSIDY_SIDO = os.getenv("SUBSIDY_SIDO", "").strip()
@@ -65,6 +67,8 @@ class BrowserMonitor:
                     saved_exhb = str(data.get("exhibition_no", "")).strip()
                     if self.exhibition_no and saved_exhb != self.exhibition_no:
                         return set()
+                    if str(data.get("scan_scope_id") or "").strip() != SCAN_SCOPE_ID:
+                        return set()
                     return {str(item) for item in data.get("seen_ids", [])}
                 if isinstance(data, list):
                     return set()
@@ -76,6 +80,7 @@ class BrowserMonitor:
         path = Path(self.state_file)
         payload = {
             "exhibition_no": self.exhibition_no,
+            "scan_scope_id": SCAN_SCOPE_ID,
             "last_updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "seen_ids": list(dict.fromkeys(str(item) for item in ids)),
         }
@@ -284,16 +289,33 @@ class BrowserMonitor:
     @staticmethod
     async def _handle_cars_route(route, request) -> None:
         if "/exhibition/cars" in request.url.lower() and request.method == "POST":
+            raw_payload = request.post_data
+            if not raw_payload:
+                print("차량 조회 API 요청 본문이 비어 있습니다.")
+                await route.continue_()
+                return
             try:
-                payload = request.post_data_json
-                if isinstance(payload, dict):
-                    # 보조금 상한가 및 가격 슬라이더 필터를 원천 해제하여 모든 가격대 차량(크로스, 고가 라운지 등) 수집
-                    payload["minSalePrice"] = "0"
-                    payload["maxSalePrice"] = "99999999"
-                    await route.continue_(post_data=json.dumps(payload))
-                    return
-            except Exception:
-                pass
+                payload = json.loads(raw_payload)
+            except json.JSONDecodeError as exc:
+                print(f"차량 조회 API 요청 JSON 해석 실패: {exc}")
+                await route.continue_()
+                return
+            if not isinstance(payload, dict):
+                print("차량 조회 API 요청 본문 형식이 객체가 아닙니다.")
+                await route.continue_()
+                return
+
+            # Remove UI price limits and request enough rows for the full stock list.
+            payload["minSalePrice"] = "0"
+            payload["maxSalePrice"] = "99999999"
+            params = payload.get("param")
+            if isinstance(params, dict):
+                params["pageNo"] = 1
+                params["pageSize"] = 100
+            else:
+                print("차량 조회 API 요청에 param 객체가 없어 페이지 크기를 조정하지 못했습니다.")
+            await route.continue_(post_data=json.dumps(payload))
+            return
         await route.continue_()
 
     async def _print_network_candidates(self) -> None:
@@ -531,26 +553,72 @@ class BrowserMonitor:
         return collected
 
     async def _scan_region(self, page) -> List[Dict[str, Any]]:
-        selects = await self._find_selects(page)
-        if not selects:
-            return await self._scan_region_custom_ui(page)
+        filter_sections = page.locator(".search-filter .opt-list > li")
+        center_section = None
+        for index in range(await filter_sections.count()):
+            section = filter_sections.nth(index)
+            title = section.locator(".title .label")
+            if await title.count() and "출고센터" in await title.first.inner_text():
+                center_section = section
+                break
 
-        sido_select = selects[0][0]
-        sido_options = await self._get_select_options(sido_select)
-        sido_candidates = [
-            item["label"] for item in sido_options
-            if item["label"] in SIDO_ORDER
-        ] or [item["label"] for item in sido_options if item["label"] and item["label"] not in {"선택", "전체"}]
+        if center_section is None:
+            raise RuntimeError("출고센터 필터를 찾을 수 없습니다.")
+
+        all_centers = center_section.locator("label.all-check")
+        if await all_centers.count() != 1:
+            raise RuntimeError("출고센터 전체 선택 항목을 찾을 수 없습니다.")
+
+        all_centers_class = (await all_centers.get_attribute("class")) or ""
+        if "is-checked" not in all_centers_class.split():
+            async with page.expect_response(
+                lambda response: "/exhibition/cars" in response.url.lower(),
+                timeout=15000,
+            ):
+                await all_centers.click()
+            await page.wait_for_timeout(500)
+
+        model_radios = page.locator(
+            ".search-filter .optionFilter.radio label.el-radio"
+        )
+        available_models = {}
+        for index in range(await model_radios.count()):
+            radio = model_radios.nth(index)
+            label = self._clean_option_label(await radio.inner_text())
+            if label in TARGET_MODEL_LABELS:
+                available_models[label] = radio
+
+        missing_models = [label for label in TARGET_MODEL_LABELS if label not in available_models]
+        if missing_models:
+            raise RuntimeError(
+                f"대상 모델 필터를 찾을 수 없습니다: {', '.join(missing_models)}"
+            )
+
+        for model_label in TARGET_MODEL_LABELS:
+            radio = available_models[model_label]
+            radio_class = (await radio.get_attribute("class")) or ""
+            if "is-checked" not in radio_class.split():
+                async with page.expect_response(
+                    lambda response: "/exhibition/cars" in response.url.lower(),
+                    timeout=15000,
+                ):
+                    await radio.click()
+                await page.wait_for_timeout(500)
+            else:
+                await page.wait_for_timeout(1000)
+            print(
+                f"[{model_label}] 출고센터 전체 조회, "
+                f"현재 수집 누적: {len(self._all_captured_api_items)}대"
+            )
 
         results: List[Dict[str, Any]] = []
-        for sido in sido_candidates:
-            await sido_select.select_option(label=sido)
-            await page.wait_for_timeout(900)
-            await self._click_search(page)
-            await page.wait_for_timeout(1500)
-
+        seen_ids = set()
         for item in self._all_captured_api_items:
-            results.append(self._normalize_api_item(item))
+            normalized = self._normalize_api_item(item)
+            vehicle_id = normalized["id"]
+            if vehicle_id and vehicle_id not in seen_ids:
+                seen_ids.add(vehicle_id)
+                results.append(normalized)
         return self.filter_electric_vehicles(results)
 
     async def _scan_region_custom_ui(self, page) -> List[Dict[str, Any]]:
@@ -741,7 +809,10 @@ class BrowserMonitor:
                 timezone_id="Asia/Seoul",
             )
             page = await context.new_page()
-            await page.route("**/exhibition/cars/**", self._handle_cars_route)
+            await page.route(
+                re.compile(r"/exhibition/cars(?:/[^?]*)?(?:\?.*)?$"),
+                self._handle_cars_route,
+            )
             page.on("response", self._capture_vehicle_response)
             try:
                 if not await self._open_page(page):

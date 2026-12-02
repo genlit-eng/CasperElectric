@@ -17,7 +17,9 @@ GitHub 저장소의 Secrets 또는 Variables에 다음 값을 등록하면 됩�
 - `TELEGRAM_CHAT_ID`: 채널 또는 그룹의 chat id
 - `state.json`의 `exhibition_no`: 모니터링에 사용할 기획전 번호
 
-기본 조회 지역은 서울/서울특별시 기준으로 고정하며, 커스텀 팝업 UI가 드롭다운을 직접 노출하지 않을 때에도 현재 페이지의 지역 상태를 우선 존중합니다.
+차량 수집은 선택된 기획전에서 `2027 캐스퍼 일렉트릭`과 `2026 캐스퍼 일렉트릭`을 각각 조회하고, 출고센터 필터는 `전체`로 설정합니다. 시/군/구를 순회하지 않으며, 차량 API는 한 번에 최대 100대를 요청합니다.
+
+수집 범위가 변경되면 이전 차량 ID를 초기화하므로, 범위 변경 후 첫 실행에서는 현재 등록 차량도 다시 알림될 수 있습니다.
 
 모니터는 `state.json`에 기획전 번호가 없으면 검색을 시작하지 않습니다. 기획전 페이지가 비활성일 때에는 기존 홈페이지 기획전 링크 자동 탐색을 수행합니다.
 
@@ -39,13 +41,6 @@ $env:TELEGRAM_BOT_TOKEN=""
 $env:TELEGRAM_CHAT_ID=""
 $env:HEADLESS="false"
 $env:DEBUG_ARTIFACTS="true"
-python -m app.monitor
-```
-
-특정 지역만 빠르게 확인하려면 전체 지역 순회를 생략하고 원하는 시/도만 지정할 수 있습니다. 예를 들어 전북만 확인할 때:
-
-```powershell
-$env:TEST_SIDO="전북"
 python -m app.monitor
 ```
 
