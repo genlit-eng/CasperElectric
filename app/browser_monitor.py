@@ -56,6 +56,8 @@ class BrowserMonitor:
         self._last_cars_headers: Dict[str, str] = {}
         self._last_cars_response_count: int = 0
         self._last_cars_total_count: Optional[int] = None
+        self._first_pages: Dict[str, Dict[str, Any]] = {}
+        self._response_seq: int = 0
 
     @staticmethod
     def _verbose() -> bool:
@@ -320,6 +322,62 @@ class BrowserMonitor:
                 self._last_cars_response_count = len(items)
                 self._last_cars_total_count = self._extract_total_count(payload)
                 self._add_captured_items(items)
+                await self._record_first_page(response, items, payload)
+
+    async def _record_first_page(self, response, items: List[Dict[str, Any]], payload: Any) -> None:
+        """
+        사이트가 보낸 1페이지 응답을 모델(carCode)별로 저장합니다.
+        모델 전환 시 응답이 늦게 도착해도 모델별 페이지네이션 정보가 섞이지 않도록 합니다.
+        """
+        request = response.request
+        try:
+            req_payload = json.loads(request.post_data or "{}")
+        except (json.JSONDecodeError, TypeError):
+            return
+        if not isinstance(req_payload, dict):
+            return
+        params = req_payload.get("param") if isinstance(req_payload.get("param"), dict) else req_payload
+        try:
+            page_no = int(params.get("pageNo") or 1)
+        except (TypeError, ValueError):
+            page_no = 1
+        if page_no != 1:
+            return
+        try:
+            raw_headers = await request.all_headers()
+        except Exception:
+            raw_headers = request.headers
+        self._response_seq += 1
+        car_code = str(params.get("carCode") or "")
+        self._first_pages[car_code] = {
+            "seq": self._response_seq,
+            "car_code": car_code,
+            "url": request.url,
+            "payload": req_payload,
+            "headers": self._replayable_headers(raw_headers),
+            "count": len(items),
+            "total": self._extract_total_count(payload),
+        }
+
+    async def _wait_first_page(self, page, after_seq: int, exclude: set, timeout_ms: int = 15000) -> Optional[Dict[str, Any]]:
+        """after_seq 이후 도착한, 아직 처리하지 않은 모델의 1페이지 응답을 기다려 반환합니다."""
+        waited = 0
+        found = None
+        while waited <= timeout_ms:
+            candidates = [
+                snap for snap in self._first_pages.values()
+                if snap["seq"] > after_seq and snap["car_code"] not in exclude
+            ]
+            if candidates:
+                found = max(candidates, key=lambda snap: snap["seq"])
+                break
+            await page.wait_for_timeout(250)
+            waited += 250
+        if found is None:
+            return None
+        # 같은 조건으로 요청이 중복 발생하는 경우가 있어 잠시 더 기다린 뒤 최신 값을 사용
+        await page.wait_for_timeout(1000)
+        return self._first_pages.get(found["car_code"], found)
 
     # 브라우저가 자동으로 붙이거나 fetch()에서 지정할 수 없는 헤더는 제외합니다.
     _NON_REPLAYABLE_HEADERS = {
@@ -665,22 +723,37 @@ class BrowserMonitor:
             else:
                 unchecked_models.append(model_label)
 
+        processed_car_codes: set = set()
+        current_car_code: str = ""
+        if self._first_pages:
+            latest_initial = max(self._first_pages.values(), key=lambda snap: snap["seq"])
+            current_car_code = latest_initial.get("car_code", "")
+
         for model_label in unchecked_models + checked_models:
             radio = available_models[model_label]
             radio_class = (await radio.get_attribute("class")) or ""
-            self._last_cars_response_count = 0
-            self._last_cars_total_count = None
             if "is-checked" not in radio_class.split():
+                # 직전 선택 모델이나 이미 처리한 모델의 지연 응답은 무시하고 새 모델 응답만 기다림
+                exclude = set(processed_car_codes)
+                if current_car_code:
+                    exclude.add(current_car_code)
+                after_seq = self._response_seq
                 async with page.expect_response(
                     lambda response: "/exhibition/cars" in response.url.lower(),
                     timeout=15000,
                 ):
                     await radio.click()
-                await page.wait_for_timeout(500)
+                snapshot = await self._wait_first_page(page, after_seq, exclude)
             else:
-                await page.wait_for_timeout(1000)
+                # 이미 선택된 모델: 처리하지 않은 가장 최근 응답을 사용
+                snapshot = await self._wait_first_page(page, 0, processed_car_codes)
 
-            await self._fetch_remaining_pages(page, model_label)
+            if snapshot is None:
+                print(f"[{model_label}] 주의: 차량 조회 응답을 받지 못했습니다.")
+                continue
+            current_car_code = snapshot["car_code"]
+            processed_car_codes.add(current_car_code)
+            await self._fetch_remaining_pages(page, model_label, snapshot)
             print(
                 f"[{model_label}] 출고센터 전체 조회, "
                 f"현재 수집 누적: {len(self._all_captured_api_items)}대"
@@ -696,7 +769,7 @@ class BrowserMonitor:
                 results.append(normalized)
         return self.filter_electric_vehicles(results)
 
-    async def _fetch_remaining_pages(self, page, model_label: str) -> None:
+    async def _fetch_remaining_pages(self, page, model_label: str, snapshot: Dict[str, Any]) -> None:
         """
         출고센터 전체 조회 결과가 한 페이지(pageSize, 기본 18대)를 넘으면 2페이지 이후를 순차 조회합니다.
 
@@ -704,9 +777,9 @@ class BrowserMonitor:
         - 사이트가 붙이는 커스텀 헤더(ep-channel, service-type 등)를 재사용해 API를 직접 호출합니다.
         - 직접 호출이 빈 결과를 주면 화면의 '다음' 페이지 버튼을 눌러 응답을 수집합니다.
         """
-        if not self._last_cars_request:
-            return
-        req_url, base_payload = self._last_cars_request
+        req_url = snapshot["url"]
+        base_payload = snapshot["payload"]
+        headers = snapshot.get("headers") or {}
         params_obj = base_payload.get("param") if isinstance(base_payload.get("param"), dict) else None
         raw_page_size = (
             params_obj.get("pageSize") if params_obj else None
@@ -716,10 +789,10 @@ class BrowserMonitor:
         except (TypeError, ValueError):
             page_size = 18
 
-        total_count = self._last_cars_total_count
-        first_count = self._last_cars_response_count
+        total_count = snapshot.get("total")
+        first_count = int(snapshot.get("count") or 0)
         print(
-            f"[{model_label}] 페이지네이션 체크: "
+            f"[{model_label}] 페이지네이션 체크: carCode={snapshot.get('car_code')}, "
             f"first_page={first_count}, total={total_count}, page_size={page_size}"
         )
         if page_size <= 0:
@@ -738,7 +811,7 @@ class BrowserMonitor:
         for page_no in range(2, total_pages + 1):
             items: List[Dict[str, Any]] = []
             if not use_ui_fallback:
-                items = await self._fetch_page_via_api(page, req_url, base_payload, page_no, model_label)
+                items = await self._fetch_page_via_api(page, req_url, base_payload, headers, page_no, model_label)
                 if not items:
                     print(f"[{model_label}] {page_no}페이지 API 직접 조회 결과 없음 -> 화면 페이지 버튼으로 전환")
                     use_ui_fallback = True
@@ -763,7 +836,7 @@ class BrowserMonitor:
             )
 
     async def _fetch_page_via_api(
-        self, page, req_url: str, base_payload: Dict[str, Any], page_no: int, model_label: str
+        self, page, req_url: str, base_payload: Dict[str, Any], headers: Dict[str, str], page_no: int, model_label: str
     ) -> List[Dict[str, Any]]:
         next_payload = json.loads(json.dumps(base_payload))
         next_payload["minSalePrice"] = "0"
@@ -773,7 +846,7 @@ class BrowserMonitor:
         else:
             next_payload["pageNo"] = page_no
 
-        headers = dict(self._last_cars_headers) or {"content-type": "application/json"}
+        headers = dict(headers) or {"content-type": "application/json"}
         try:
             resp_json = await page.evaluate(
                 """async ({url, payload, headers}) => {

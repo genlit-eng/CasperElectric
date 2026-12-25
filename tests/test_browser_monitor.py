@@ -79,14 +79,17 @@ class BrowserMonitorRouteTests(unittest.TestCase):
 
         monitor = BrowserMonitor("E20261225")
         monitor._add_captured_items([{"carProductionNumber": f"P1-{i}"} for i in range(18)])
-        monitor._last_cars_response_count = 18
-        monitor._last_cars_request = (
-            "https://casper.hyundai.com/gw/wp/product/v2/product/exhibition/cars",
-            {"exhbNo": "E20261225", "pageNo": 1, "pageSize": 18},
-        )
+        snapshot = {
+            "car_code": "AX07",
+            "url": "https://casper.hyundai.com/gw/wp/product/v2/product/exhibition/cars",
+            "payload": {"carCode": "AX07", "exhbNo": "E20261225", "pageNo": 1, "pageSize": 18},
+            "headers": {"content-type": "application/json"},
+            "count": 18,
+            "total": None,
+        }
         fake_page = FakePage()
 
-        asyncio.run(monitor._fetch_remaining_pages(fake_page, "2027 캐스퍼 일렉트릭"))
+        asyncio.run(monitor._fetch_remaining_pages(fake_page, "2027 캐스퍼 일렉트릭", snapshot))
 
         self.assertEqual(fake_page.requested_pages, [2, 3])
         self.assertEqual(len(monitor._all_captured_api_items), 44)
@@ -110,23 +113,24 @@ class BrowserMonitorRouteTests(unittest.TestCase):
 
         monitor = BrowserMonitor("E20261225")
         monitor._add_captured_items([{"carProductionNumber": f"P1-{i}"} for i in range(18)])
-        monitor._last_cars_response_count = 18
-        monitor._last_cars_total_count = 36
-        monitor._last_cars_request = (
-            "https://casper.hyundai.com/gw/wp/product/v2/product/exhibition/cars/E20261225",
-            {"exhbNo": "E20261225", "pageNo": 1, "pageSize": 18},
-        )
-        monitor._last_cars_headers = BrowserMonitor._replayable_headers({
-            ":method": "POST",
-            "content-type": "application/json",
-            "ep-channel": "wpc",
-            "service-type": "product",
-            "cookie": "secret",
-            "sec-fetch-mode": "cors",
-        })
+        snapshot = {
+            "car_code": "AX07",
+            "url": "https://casper.hyundai.com/gw/wp/product/v2/product/exhibition/cars/E20261225",
+            "payload": {"carCode": "AX07", "exhbNo": "E20261225", "pageNo": 1, "pageSize": 18},
+            "headers": BrowserMonitor._replayable_headers({
+                ":method": "POST",
+                "content-type": "application/json",
+                "ep-channel": "wpc",
+                "service-type": "product",
+                "cookie": "secret",
+                "sec-fetch-mode": "cors",
+            }),
+            "count": 18,
+            "total": 36,
+        }
         fake_page = FakePage()
 
-        asyncio.run(monitor._fetch_remaining_pages(fake_page, "2027 커스퍼 일렉트릭"))
+        asyncio.run(monitor._fetch_remaining_pages(fake_page, "2027 캐스퍼 일렉트릭", snapshot))
 
         # totalCount 36 / pageSize 18 = 2페이지 -> 2페이지만 추가 조회
         self.assertEqual([c["payload"]["pageNo"] for c in fake_page.calls], [2])
@@ -136,6 +140,43 @@ class BrowserMonitorRouteTests(unittest.TestCase):
         self.assertNotIn("cookie", sent_headers)
         self.assertNotIn(":method", sent_headers)
         self.assertNotIn("sec-fetch-mode", sent_headers)
+
+    def test_wait_first_page_ignores_delayed_previous_model_response(self):
+        class FakePage:
+            def __init__(self, monitor):
+                self.monitor = monitor
+                self.ticks = 0
+
+            async def wait_for_timeout(self, ms):
+                self.ticks += 1
+                if self.ticks == 1:
+                    # 직전 모델(AX08)의 지연 응답 도착 -> 무시되어야 함
+                    self.monitor._response_seq += 1
+                    self.monitor._first_pages["AX08"] = {
+                        "seq": self.monitor._response_seq,
+                        "car_code": "AX08",
+                        "count": 0,
+                        "total": 0,
+                    }
+                elif self.ticks == 2:
+                    # 새 모델(AX07)의 응답 도착 -> 선택되어야 함
+                    self.monitor._response_seq += 1
+                    self.monitor._first_pages["AX07"] = {
+                        "seq": self.monitor._response_seq,
+                        "car_code": "AX07",
+                        "count": 18,
+                        "total": 44,
+                    }
+
+        monitor = BrowserMonitor("E20261225")
+        monitor._response_seq = 1
+        monitor._first_pages["AX08"] = {"seq": 1, "car_code": "AX08", "count": 0, "total": 0}
+        fake_page = FakePage(monitor)
+
+        snap = asyncio.run(monitor._wait_first_page(fake_page, after_seq=1, exclude={"AX08"}, timeout_ms=2000))
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["car_code"], "AX07")
+        self.assertEqual(snap["total"], 44)
 
     def test_extract_total_count(self):
         self.assertEqual(BrowserMonitor._extract_total_count({"data": {"totalCount": 44}}), 44)
