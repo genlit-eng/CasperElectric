@@ -51,6 +51,8 @@ class BrowserMonitor:
         self.state_file = state_file
         self._all_captured_api_items: List[Dict[str, Any]] = []
         self._network_candidates: List[str] = []
+        self._last_cars_request: Optional[Tuple[str, Dict[str, Any]]] = None
+        self._last_cars_response_count: int = 0
 
     @staticmethod
     def _verbose() -> bool:
@@ -245,6 +247,43 @@ class BrowserMonitor:
 
         return None
 
+    def _capture_cars_request(self, request) -> None:
+        if "/exhibition/cars" in request.url.lower() and request.method == "POST":
+            try:
+                raw_payload = request.post_data
+                if not raw_payload:
+                    return
+                payload = json.loads(raw_payload)
+                if isinstance(payload, dict):
+                    self._last_cars_request = (request.url, payload)
+            except Exception:
+                pass
+
+    def _add_captured_items(self, items: List[Dict[str, Any]]) -> None:
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            cid = (
+                item.get("carProductionNumber")
+                or item.get("saleCtyNo")
+                or item.get("vinNo")
+                or item.get("id")
+            )
+            already_exists = False
+            if cid:
+                already_exists = any(
+                    (
+                        c.get("carProductionNumber")
+                        or c.get("saleCtyNo")
+                        or c.get("vinNo")
+                        or c.get("id")
+                    )
+                    == cid
+                    for c in self._all_captured_api_items
+                )
+            if not already_exists:
+                self._all_captured_api_items.append(item)
+
     async def _capture_vehicle_response(self, response) -> None:
         url_lower = response.url.lower()
         if any(term in url_lower for term in ("/gw/", "api", "product", "vehicle", "car")):
@@ -263,28 +302,8 @@ class BrowserMonitor:
 
             items = self._find_vehicle_items(payload)
             if isinstance(items, list):
-                for item in items:
-                    if isinstance(item, dict):
-                        cid = (
-                            item.get("carProductionNumber")
-                            or item.get("saleCtyNo")
-                            or item.get("vinNo")
-                            or item.get("id")
-                        )
-                        already_exists = False
-                        if cid:
-                            already_exists = any(
-                                (
-                                    c.get("carProductionNumber")
-                                    or c.get("saleCtyNo")
-                                    or c.get("vinNo")
-                                    or c.get("id")
-                                )
-                                == cid
-                                for c in self._all_captured_api_items
-                            )
-                        if not already_exists:
-                            self._all_captured_api_items.append(item)
+                self._last_cars_response_count = len(items)
+                self._add_captured_items(items)
 
     @staticmethod
     async def _handle_cars_route(route, request) -> None:
@@ -305,21 +324,9 @@ class BrowserMonitor:
                 await route.continue_()
                 return
 
-            # Remove UI price limits and request enough rows for the full stock list.
+            # UI 가격 필터만 해제하고, API가 거부하지 않도록 pageSize/pageNo는 웹사이트 기본값을 유지합니다.
             payload["minSalePrice"] = "0"
             payload["maxSalePrice"] = "99999999"
-            updated_pagination = False
-            if "pageNo" in payload or "pageSize" in payload:
-                payload["pageNo"] = 1
-                payload["pageSize"] = 100
-                updated_pagination = True
-            params = payload.get("param")
-            if isinstance(params, dict):
-                params["pageNo"] = 1
-                params["pageSize"] = 100
-                updated_pagination = True
-            if not updated_pagination:
-                print("차량 조회 API 요청에 페이지 크기 필드가 없어 조정하지 못했습니다.")
             await route.continue_(post_data=json.dumps(payload))
             return
         await route.continue_()
@@ -612,6 +619,8 @@ class BrowserMonitor:
                 await page.wait_for_timeout(500)
             else:
                 await page.wait_for_timeout(1000)
+
+            await self._fetch_remaining_pages(page, model_label)
             print(
                 f"[{model_label}] 출고센터 전체 조회, "
                 f"현재 수집 누적: {len(self._all_captured_api_items)}대"
@@ -626,6 +635,56 @@ class BrowserMonitor:
                 seen_ids.add(vehicle_id)
                 results.append(normalized)
         return self.filter_electric_vehicles(results)
+
+    async def _fetch_remaining_pages(self, page, model_label: str) -> None:
+        """첫 페이지에서 pageSize만큼 가득 찼다면 2페이지 이후를 순차 조회합니다."""
+        if not self._last_cars_request:
+            return
+        req_url, base_payload = self._last_cars_request
+        params_obj = base_payload.get("param") if isinstance(base_payload.get("param"), dict) else None
+        raw_page_size = (
+            params_obj.get("pageSize") if params_obj else None
+        ) or base_payload.get("pageSize") or 18
+        try:
+            page_size = int(raw_page_size)
+        except (TypeError, ValueError):
+            page_size = 18
+
+        if page_size <= 0 or self._last_cars_response_count < page_size:
+            return
+
+        for page_no in range(2, 21):
+            next_payload = json.loads(json.dumps(base_payload))
+            next_payload["minSalePrice"] = "0"
+            next_payload["maxSalePrice"] = "99999999"
+            if isinstance(next_payload.get("param"), dict):
+                next_payload["param"]["pageNo"] = page_no
+            else:
+                next_payload["pageNo"] = page_no
+
+            try:
+                resp_json = await page.evaluate(
+                    """async ({url, payload}) => {
+                        const res = await fetch(url, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json;charset=UTF-8' },
+                            body: JSON.stringify(payload)
+                        });
+                        return await res.json();
+                    }""",
+                    {"url": req_url, "payload": next_payload},
+                )
+            except Exception as exc:
+                print(f"[{model_label}] {page_no}페이지 추가 조회 실패: {exc}")
+                break
+
+            items = self._find_vehicle_items(resp_json)
+            if not items:
+                break
+            self._add_captured_items(items)
+            if len(items) < page_size:
+                break
+            await page.wait_for_timeout(200)
 
     async def _scan_region_custom_ui(self, page) -> List[Dict[str, Any]]:
         target_sido_raw = os.getenv("TEST_SIDO", "").strip()
@@ -819,6 +878,7 @@ class BrowserMonitor:
                 re.compile(r"/exhibition/cars(?:/[^?]*)?(?:\?.*)?$"),
                 self._handle_cars_route,
             )
+            page.on("request", self._capture_cars_request)
             page.on("response", self._capture_vehicle_response)
             try:
                 if not await self._open_page(page):
