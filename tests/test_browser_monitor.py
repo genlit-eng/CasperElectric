@@ -91,6 +91,57 @@ class BrowserMonitorRouteTests(unittest.TestCase):
         self.assertEqual(fake_page.requested_pages, [2, 3])
         self.assertEqual(len(monitor._all_captured_api_items), 44)
 
+    def test_fetch_remaining_pages_uses_total_count_and_site_headers(self):
+        class FakePage:
+            def __init__(self):
+                self.calls = []
+
+            async def evaluate(self, script, arg):
+                self.calls.append(arg)
+                page_no = arg["payload"]["pageNo"]
+                if arg["headers"].get("ep-channel") != "wpc":
+                    return {"data": {"totalCount": None, "discountsearchcars": []}}
+                return {"data": {"totalCount": 36, "discountsearchcars": [
+                    {"carProductionNumber": f"P{page_no}-{i}"} for i in range(18)
+                ]}}
+
+            async def wait_for_timeout(self, ms):
+                pass
+
+        monitor = BrowserMonitor("E20261225")
+        monitor._add_captured_items([{"carProductionNumber": f"P1-{i}"} for i in range(18)])
+        monitor._last_cars_response_count = 18
+        monitor._last_cars_total_count = 36
+        monitor._last_cars_request = (
+            "https://casper.hyundai.com/gw/wp/product/v2/product/exhibition/cars/E20261225",
+            {"exhbNo": "E20261225", "pageNo": 1, "pageSize": 18},
+        )
+        monitor._last_cars_headers = BrowserMonitor._replayable_headers({
+            ":method": "POST",
+            "content-type": "application/json",
+            "ep-channel": "wpc",
+            "service-type": "product",
+            "cookie": "secret",
+            "sec-fetch-mode": "cors",
+        })
+        fake_page = FakePage()
+
+        asyncio.run(monitor._fetch_remaining_pages(fake_page, "2027 커스퍼 일렉트릭"))
+
+        # totalCount 36 / pageSize 18 = 2페이지 -> 2페이지만 추가 조회
+        self.assertEqual([c["payload"]["pageNo"] for c in fake_page.calls], [2])
+        self.assertEqual(len(monitor._all_captured_api_items), 36)
+        sent_headers = fake_page.calls[0]["headers"]
+        self.assertEqual(sent_headers["service-type"], "product")
+        self.assertNotIn("cookie", sent_headers)
+        self.assertNotIn(":method", sent_headers)
+        self.assertNotIn("sec-fetch-mode", sent_headers)
+
+    def test_extract_total_count(self):
+        self.assertEqual(BrowserMonitor._extract_total_count({"data": {"totalCount": 44}}), 44)
+        self.assertIsNone(BrowserMonitor._extract_total_count({"data": {"totalCount": None}}))
+        self.assertIsNone(BrowserMonitor._extract_total_count([]))
+
 
 if __name__ == "__main__":
     unittest.main()

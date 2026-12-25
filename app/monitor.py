@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from pathlib import Path
 from typing import List
 
@@ -68,8 +69,11 @@ def main() -> None:
             print("새로 등록된 기획전 차량이 없습니다.")
             return
 
-        # 5. 신규 차량 알림 전송
-        for car in filtered:
+        # 5. 신규 차량 알림 전송 (매칭 우선순위 순으로, 연속 전송 시 간격을 두어 전송 제한 방지)
+        filtered.sort(key=TelegramNotifier.classify_target)
+        for index, car in enumerate(filtered):
+            if index:
+                time.sleep(1)
             try:
                 message = notifier.build_message(car)
                 notifier.send_message(message)

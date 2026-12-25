@@ -36,6 +36,7 @@ SIDO_ORDER = [
     "전남",
     "제주",
 ]
+MAX_PAGES = 20
 TARGET_MODEL_LABELS = ("2027 캐스퍼 일렉트릭", "2026 캐스퍼 일렉트릭")
 
 # 전기차 구매보조금 신청 지역 설정 (기본값 빈 문자열: 보조금 상한가 및 가격 필터를 해제하여 모든 가격대 차량 수집)
@@ -52,7 +53,9 @@ class BrowserMonitor:
         self._all_captured_api_items: List[Dict[str, Any]] = []
         self._network_candidates: List[str] = []
         self._last_cars_request: Optional[Tuple[str, Dict[str, Any]]] = None
+        self._last_cars_headers: Dict[str, str] = {}
         self._last_cars_response_count: int = 0
+        self._last_cars_total_count: Optional[int] = None
 
     @staticmethod
     def _verbose() -> bool:
@@ -256,6 +259,7 @@ class BrowserMonitor:
                 payload = json.loads(raw_payload)
                 if isinstance(payload, dict):
                     self._last_cars_request = (request.url, payload)
+                    self._last_cars_headers = self._replayable_headers(request.headers)
                     print(
                         f"[REQ /exhibition/cars] carCode={payload.get('carCode')} "
                         f"pageNo={payload.get('pageNo')} pageSize={payload.get('pageSize')} "
@@ -314,7 +318,39 @@ class BrowserMonitor:
             )
             if isinstance(items, list):
                 self._last_cars_response_count = len(items)
+                self._last_cars_total_count = self._extract_total_count(payload)
                 self._add_captured_items(items)
+
+    # 브라우저가 자동으로 붙이거나 fetch()에서 지정할 수 없는 헤더는 제외합니다.
+    _NON_REPLAYABLE_HEADERS = {
+        "cookie", "content-length", "host", "user-agent", "referer", "origin",
+        "accept-encoding", "connection", "priority",
+    }
+
+    @classmethod
+    def _replayable_headers(cls, headers: Optional[Dict[str, str]]) -> Dict[str, str]:
+        """
+        차량 조회 API는 사이트가 붙이는 커스텀 헤더(ep-channel, service-type,
+        x-ux-state-key 등)가 없으면 빈 목록을 반환하므로, 원본 요청 헤더를 재사용합니다.
+        """
+        result: Dict[str, str] = {}
+        for key, value in (headers or {}).items():
+            lower = key.lower()
+            if lower.startswith(":") or lower.startswith("sec-") or lower in cls._NON_REPLAYABLE_HEADERS:
+                continue
+            result[key] = value
+        result.setdefault("content-type", "application/json")
+        return result
+
+    @staticmethod
+    def _extract_total_count(payload: Any) -> Optional[int]:
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return None
+        try:
+            return int(data.get("totalCount"))
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     async def _handle_cars_route(route, request) -> None:
@@ -633,6 +669,7 @@ class BrowserMonitor:
             radio = available_models[model_label]
             radio_class = (await radio.get_attribute("class")) or ""
             self._last_cars_response_count = 0
+            self._last_cars_total_count = None
             if "is-checked" not in radio_class.split():
                 async with page.expect_response(
                     lambda response: "/exhibition/cars" in response.url.lower(),
@@ -660,7 +697,13 @@ class BrowserMonitor:
         return self.filter_electric_vehicles(results)
 
     async def _fetch_remaining_pages(self, page, model_label: str) -> None:
-        """첫 페이지에서 pageSize만큼 가득 찼다면 2페이지 이후를 순차 조회합니다."""
+        """
+        출고센터 전체 조회 결과가 한 페이지(pageSize, 기본 18대)를 넘으면 2페이지 이후를 순차 조회합니다.
+
+        - 응답의 totalCount로 전체 페이지 수를 계산합니다(없으면 '가득 찬 페이지' 여부로 판단).
+        - 사이트가 붙이는 커스텀 헤더(ep-channel, service-type 등)를 재사용해 API를 직접 호출합니다.
+        - 직접 호출이 빈 결과를 주면 화면의 '다음' 페이지 버튼을 눌러 응답을 수집합니다.
+        """
         if not self._last_cars_request:
             return
         req_url, base_payload = self._last_cars_request
@@ -673,51 +716,110 @@ class BrowserMonitor:
         except (TypeError, ValueError):
             page_size = 18
 
+        total_count = self._last_cars_total_count
+        first_count = self._last_cars_response_count
         print(
             f"[{model_label}] 페이지네이션 체크: "
-            f"last_count={self._last_cars_response_count}, page_size={page_size}"
+            f"first_page={first_count}, total={total_count}, page_size={page_size}"
         )
-        if page_size <= 0 or self._last_cars_response_count < page_size:
+        if page_size <= 0:
+            return
+        if total_count is not None:
+            total_pages = min(max(-(-total_count // page_size), 1), MAX_PAGES)
+        elif first_count >= page_size:
+            total_pages = MAX_PAGES  # totalCount가 없으면 빈/부족 페이지가 나올 때까지 조회
+        else:
+            total_pages = 1
+        if total_pages <= 1:
             return
 
-        for page_no in range(2, 21):
-            next_payload = json.loads(json.dumps(base_payload))
-            next_payload["minSalePrice"] = "0"
-            next_payload["maxSalePrice"] = "99999999"
-            if isinstance(next_payload.get("param"), dict):
-                next_payload["param"]["pageNo"] = page_no
-            else:
-                next_payload["pageNo"] = page_no
+        model_collected = first_count
+        use_ui_fallback = False
+        for page_no in range(2, total_pages + 1):
+            items: List[Dict[str, Any]] = []
+            if not use_ui_fallback:
+                items = await self._fetch_page_via_api(page, req_url, base_payload, page_no, model_label)
+                if not items:
+                    print(f"[{model_label}] {page_no}페이지 API 직접 조회 결과 없음 -> 화면 페이지 버튼으로 전환")
+                    use_ui_fallback = True
+            if use_ui_fallback:
+                items = await self._fetch_page_via_ui(page, page_no, model_label)
 
-            try:
-                resp_json = await page.evaluate(
-                    """async ({url, payload}) => {
-                        const res = await fetch(url, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json;charset=UTF-8' },
-                            body: JSON.stringify(payload)
-                        });
-                        return await res.json();
-                    }""",
-                    {"url": req_url, "payload": next_payload},
-                )
-            except Exception as exc:
-                print(f"[{model_label}] {page_no}페이지 추가 조회 실패: {exc}")
-                break
-
-            items = self._find_vehicle_items(resp_json)
             if not items:
-                if isinstance(resp_json, dict) and resp_json.get("rspStatus"):
-                    print(f"[{model_label}] {page_no}페이지 응답 종료: {resp_json.get('rspStatus')}")
                 break
             self._add_captured_items(items)
+            model_collected += len(items)
             print(
-                f"[{model_label}] {page_no}페이지 조회 결과: "
-                f"{len(items)}대 (누적 {len(self._all_captured_api_items)}대)"
+                f"[{model_label}] {page_no}/{total_pages}페이지 조회 결과: "
+                f"{len(items)}대 (전체 누적 {len(self._all_captured_api_items)}대)"
             )
             if len(items) < page_size:
                 break
             await page.wait_for_timeout(200)
+
+        if total_count is not None and model_collected < total_count:
+            print(
+                f"[{model_label}] 경고: 전체 {total_count}대 중 {model_collected}대만 수집되었습니다."
+            )
+
+    async def _fetch_page_via_api(
+        self, page, req_url: str, base_payload: Dict[str, Any], page_no: int, model_label: str
+    ) -> List[Dict[str, Any]]:
+        next_payload = json.loads(json.dumps(base_payload))
+        next_payload["minSalePrice"] = "0"
+        next_payload["maxSalePrice"] = "99999999"
+        if isinstance(next_payload.get("param"), dict):
+            next_payload["param"]["pageNo"] = page_no
+        else:
+            next_payload["pageNo"] = page_no
+
+        headers = dict(self._last_cars_headers) or {"content-type": "application/json"}
+        try:
+            resp_json = await page.evaluate(
+                """async ({url, payload, headers}) => {
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: headers,
+                        credentials: 'include',
+                        body: JSON.stringify(payload)
+                    });
+                    return await res.json();
+                }""",
+                {"url": req_url, "payload": next_payload, "headers": headers},
+            )
+        except Exception as exc:
+            print(f"[{model_label}] {page_no}페이지 API 직접 조회 실패: {exc}")
+            return []
+        items = self._find_vehicle_items(resp_json)
+        if not items and isinstance(resp_json, dict) and resp_json.get("rspStatus"):
+            print(f"[{model_label}] {page_no}페이지 응답: {resp_json.get('rspStatus')}")
+        return items if isinstance(items, list) else []
+
+    async def _fetch_page_via_ui(self, page, page_no: int, model_label: str) -> List[Dict[str, Any]]:
+        """화면 하단 페이지 번호(없으면 '다음' 버튼)를 클릭해 해당 페이지 응답을 받습니다."""
+        pager = page.locator(".pagination")
+        target = pager.locator(".el-pager li.number").filter(
+            has_text=re.compile(rf"^\s*{page_no}\s*$")
+        )
+        if await target.count() == 0:
+            target = pager.locator("button.btn-next")
+        if await target.count() == 0:
+            print(f"[{model_label}] {page_no}페이지 버튼을 찾지 못했습니다.")
+            return []
+        try:
+            async with page.expect_response(
+                lambda response: "/exhibition/cars" in response.url.lower(),
+                timeout=15000,
+            ) as response_info:
+                await target.first.click()
+            response = await response_info.value
+            payload = await response.json()
+        except Exception as exc:
+            print(f"[{model_label}] {page_no}페이지 버튼 조회 실패: {exc}")
+            return []
+        await page.wait_for_timeout(300)
+        items = self._find_vehicle_items(payload)
+        return items if isinstance(items, list) else []
 
     async def _scan_region_custom_ui(self, page) -> List[Dict[str, Any]]:
         target_sido_raw = os.getenv("TEST_SIDO", "").strip()

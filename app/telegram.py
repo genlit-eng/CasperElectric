@@ -1,5 +1,6 @@
 import html
 import os
+import time
 from typing import Any, Dict, List
 
 import requests
@@ -28,6 +29,19 @@ class TelegramNotifier:
             data=payload,
             timeout=30,
         )
+        if response.status_code == 429:
+            # 다수 차량을 한꺼번에 보낼 때 Telegram 전송 제한에 걸리면 안내된 시간만큼 기다렸다가 재시도
+            try:
+                retry_after = int(response.json().get("parameters", {}).get("retry_after", 5))
+            except Exception:
+                retry_after = 5
+            print(f"Telegram rate limited. Retrying in {retry_after}s...")
+            time.sleep(min(max(retry_after, 1), 60))
+            response = requests.post(
+                f"{self.base_url}/sendMessage",
+                data=payload,
+                timeout=30,
+            )
         response.raise_for_status()
         return True
 
