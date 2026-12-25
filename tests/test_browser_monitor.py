@@ -41,6 +41,23 @@ class BrowserMonitorRouteTests(unittest.TestCase):
             state_path.write_text(json.dumps(state), encoding="utf-8")
             self.assertEqual(monitor.load_seen(), {"old-car"})
 
+    def test_vehicle_request_expands_top_level_page_size_and_removes_price_limits(self):
+        route = FakeRoute()
+        request = FakeRequest({
+            "carCode": "AX08",
+            "exhbNo": "E20261225",
+            "pageNo": 1,
+            "pageSize": 18,
+        })
+
+        asyncio.run(BrowserMonitor._handle_cars_route(route, request))
+        payload = json.loads(route.post_data)
+
+        self.assertEqual(payload["minSalePrice"], "0")
+        self.assertEqual(payload["maxSalePrice"], "99999999")
+        self.assertEqual(payload["pageNo"], 1)
+        self.assertEqual(payload["pageSize"], 100)
+
     def test_vehicle_request_expands_page_size_and_removes_price_limits(self):
         route = FakeRoute()
         request = FakeRequest({

@@ -308,12 +308,18 @@ class BrowserMonitor:
             # Remove UI price limits and request enough rows for the full stock list.
             payload["minSalePrice"] = "0"
             payload["maxSalePrice"] = "99999999"
+            updated_pagination = False
+            if "pageNo" in payload or "pageSize" in payload:
+                payload["pageNo"] = 1
+                payload["pageSize"] = 100
+                updated_pagination = True
             params = payload.get("param")
             if isinstance(params, dict):
                 params["pageNo"] = 1
                 params["pageSize"] = 100
-            else:
-                print("차량 조회 API 요청에 param 객체가 없어 페이지 크기를 조정하지 못했습니다.")
+                updated_pagination = True
+            if not updated_pagination:
+                print("차량 조회 API 요청에 페이지 크기 필드가 없어 조정하지 못했습니다.")
             await route.continue_(post_data=json.dumps(payload))
             return
         await route.continue_()
