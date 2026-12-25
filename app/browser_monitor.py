@@ -256,6 +256,11 @@ class BrowserMonitor:
                 payload = json.loads(raw_payload)
                 if isinstance(payload, dict):
                     self._last_cars_request = (request.url, payload)
+                    print(
+                        f"[REQ /exhibition/cars] carCode={payload.get('carCode')} "
+                        f"pageNo={payload.get('pageNo')} pageSize={payload.get('pageSize')} "
+                        f"area={payload.get('deliveryAreaCode')} center={payload.get('deliveryCenterCode')}"
+                    )
             except Exception:
                 pass
 
@@ -301,6 +306,12 @@ class BrowserMonitor:
                     print(f"차량 페이지 rspStatus: {payload.get('rspStatus')}")
 
             items = self._find_vehicle_items(payload)
+            rsp_status = payload.get("rspStatus") if isinstance(payload, dict) else None
+            print(
+                f"[API /exhibition/cars] status={response.status} "
+                f"items={len(items) if isinstance(items, list) else 'None'} "
+                f"rspStatus={rsp_status}"
+            )
             if isinstance(items, list):
                 self._last_cars_response_count = len(items)
                 self._add_captured_items(items)
@@ -662,6 +673,10 @@ class BrowserMonitor:
         except (TypeError, ValueError):
             page_size = 18
 
+        print(
+            f"[{model_label}] 페이지네이션 체크: "
+            f"last_count={self._last_cars_response_count}, page_size={page_size}"
+        )
         if page_size <= 0 or self._last_cars_response_count < page_size:
             return
 
@@ -696,6 +711,10 @@ class BrowserMonitor:
                     print(f"[{model_label}] {page_no}페이지 응답 종료: {resp_json.get('rspStatus')}")
                 break
             self._add_captured_items(items)
+            print(
+                f"[{model_label}] {page_no}페이지 조회 결과: "
+                f"{len(items)}대 (누적 {len(self._all_captured_api_items)}대)"
+            )
             if len(items) < page_size:
                 break
             await page.wait_for_timeout(200)
