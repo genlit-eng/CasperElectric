@@ -300,29 +300,40 @@ class BrowserMonitor:
         if any(term in url_lower for term in ("/gw/", "api", "product", "vehicle", "car")):
             if response.url not in self._network_candidates:
                 self._network_candidates.append(response.url)
+        if "/exhibition/cars" not in url_lower:
+            return
         try:
             payload = await response.json()
-        except Exception:
-            return
-
-        if "/exhibition/cars" in url_lower:
-            if self._verbose():
-                print(f"차량 페이지 응답: status={response.status} url={response.url}")
-                if isinstance(payload, dict) and payload.get("rspStatus"):
-                    print(f"차량 페이지 rspStatus: {payload.get('rspStatus')}")
-
-            items = self._find_vehicle_items(payload)
-            rsp_status = payload.get("rspStatus") if isinstance(payload, dict) else None
+        except Exception as exc:
+            content_type = response.headers.get("content-type", "")
+            body_preview = ""
+            try:
+                body_preview = (await response.text())[:200].replace("\n", " ")
+            except Exception:
+                pass
             print(
                 f"[API /exhibition/cars] status={response.status} "
-                f"items={len(items) if isinstance(items, list) else 'None'} "
-                f"rspStatus={rsp_status}"
+                f"content-type={content_type!r} JSON 파싱 실패: {exc} body={body_preview!r}"
             )
-            if isinstance(items, list):
-                self._last_cars_response_count = len(items)
-                self._last_cars_total_count = self._extract_total_count(payload)
-                self._add_captured_items(items)
-                await self._record_first_page(response, items, payload)
+            return
+
+        if self._verbose():
+            print(f"차량 페이지 응답: status={response.status} url={response.url}")
+            if isinstance(payload, dict) and payload.get("rspStatus"):
+                print(f"차량 페이지 rspStatus: {payload.get('rspStatus')}")
+
+        items = self._find_vehicle_items(payload)
+        rsp_status = payload.get("rspStatus") if isinstance(payload, dict) else None
+        print(
+            f"[API /exhibition/cars] status={response.status} "
+            f"items={len(items) if isinstance(items, list) else 'None'} "
+            f"rspStatus={rsp_status}"
+        )
+        if isinstance(items, list):
+            self._last_cars_response_count = len(items)
+            self._last_cars_total_count = self._extract_total_count(payload)
+            self._add_captured_items(items)
+            await self._record_first_page(response, items, payload)
 
     async def _record_first_page(self, response, items: List[Dict[str, Any]], payload: Any) -> None:
         """
