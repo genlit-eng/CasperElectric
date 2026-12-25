@@ -607,9 +607,21 @@ class BrowserMonitor:
                 f"대상 모델 필터를 찾을 수 없습니다: {', '.join(missing_models)}"
             )
 
+        # 현재 선택되지 않은 모델을 먼저 조회하고, 초기 선택된 모델은 마지막에 조회해
+        # 모든 모델에서 라디오 클릭 및 /exhibition/cars 응답 대기가 확실히 발생하도록 함
+        unchecked_models: List[str] = []
+        checked_models: List[str] = []
         for model_label in TARGET_MODEL_LABELS:
+            radio_class = (await available_models[model_label].get_attribute("class")) or ""
+            if "is-checked" in radio_class.split():
+                checked_models.append(model_label)
+            else:
+                unchecked_models.append(model_label)
+
+        for model_label in unchecked_models + checked_models:
             radio = available_models[model_label]
             radio_class = (await radio.get_attribute("class")) or ""
+            self._last_cars_response_count = 0
             if "is-checked" not in radio_class.split():
                 async with page.expect_response(
                     lambda response: "/exhibition/cars" in response.url.lower(),
@@ -680,6 +692,8 @@ class BrowserMonitor:
 
             items = self._find_vehicle_items(resp_json)
             if not items:
+                if isinstance(resp_json, dict) and resp_json.get("rspStatus"):
+                    print(f"[{model_label}] {page_no}페이지 응답 종료: {resp_json.get('rspStatus')}")
                 break
             self._add_captured_items(items)
             if len(items) < page_size:
